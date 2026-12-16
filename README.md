@@ -53,7 +53,11 @@ Systemets språkinställningar ändras inte.
 - **GitHub**: ett offentligt förråd, en undermapp eller en fil. En import hämtar
   alla filer från samma ögonblicksbild. Privata förråd kan importeras med API-nyckel via Anslutningar.
 - **Dra och släpp**: släpp filer eller mappar på fönstret.
-- **Språkresurser**: egna PO-minnen och TBX/CSV-termbanker via importmenyn.
+- **Språkresurser**: egna PO- och TMX-minnen och TBX/CSV-termbanker via importmenyn.
+  TMX-importen läser ett engelskt och ett svenskt textsegment per enhet.
+  Pluralformer med uttryckliga märkningar `one` och `other` paras efter märkningen.
+  Tvetydiga varianter och segment med inbäddade XML-koder hoppas över.
+  CSV kräver `source` och `canonical`. Kolumnen `confidence` är valfri.
 
 Importguiden frågar om du vill **översätta** eller **granska**, och arbeta
 **manuellt** eller **automatiskt**. Valen kan sparas och guiden stängas av.
@@ -222,7 +226,7 @@ All konfiguration och alla egna data ligger i **`~/.ordverk`**:
   versions.json           observerade resursversioner och ETag
   provenance.json         ursprung, filversion och SHA-256
   upstream/
-    swedish-tm/           PO-exporter
+    swedish-tm/           TMX- och PO-exporter
     swedish-foss-terminology/termbank-flat.csv
     hunspell-sv/          dina sv_SE.aff och sv_SE.dic
     aspell-sv/swedish/    dina ordlistekällor och lokalt byggd sv.rws

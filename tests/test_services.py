@@ -290,3 +290,82 @@ def test_incomplete_dictionary_update_keeps_active_pair(store, monkeypatch):
     assert active.parent != folder
     assert active.with_suffix(".aff").read_text() == "SET UTF-8\n"
     assert active.with_suffix(".dic").read_text() == "1\nfil\n"
+
+
+def test_swedish_tmx_import(tmp_path):
+    store = ResourceStore(tmp_path)
+    path = tmp_path / "minne.tmx"
+    unit = ('<tu><prop type="project">skola</prop><tuv xml:lang="sv-SE"><seg>Åtgärd</seg></tuv>'
+            '<tuv xml:lang="en_US"><seg>Action</seg></tuv></tu>')
+    data = '<tmx><body>' + unit * 2 + unit.replace("sv-SE", "de") + '</body></tmx>'
+    path.write_text(data)
+    assert store.import_memory(path) == store.import_memory(path) == 1
+    hit = store.memory("Action")[0]
+    assert (hit.target, hit.context) == ("Åtgärd", "skola")
+    for bad in (data[:-6], data.replace("sv-SE", "da"), data.replace("Åtgärd", "<ph/>"),
+                data.replace("de\"", "sv\"").replace("</tu>", '<tuv lang="sv"><seg>Åtgärder</seg></tuv></tu>')):
+        path.write_text(bad)
+        with pytest.raises(ValueError):
+            store.import_memory(path)
+        assert store.memory("Action")[0] == hit
+
+
+def test_project_terms_without_consensus(tmp_path):
+    path = tmp_path / "projekt.csv"
+    path.write_text("id,source,canonical,project\n1,Screen lock,Skärmlås,Veyon\n")
+    store = ResourceStore(tmp_path)
+    assert store.import_terms(path) == 1
+    with store.connect() as db:
+        assert tuple(db.execute("SELECT target,confidence FROM terms").fetchone()) == ("Skärmlås", None)
+
+
+def test_tm_install_uses_available_format(tmp_path, monkeypatch):
+    store = ResourceStore(tmp_path)
+    path = tmp_path / "sv-xfce.tmx"
+    path.write_text('<tmx><body><tu><tuv lang="en"><seg>File</seg></tuv>'
+                    '<tuv lang="sv"><seg>Fil</seg></tuv></tu></body></tmx>')
+    store.versions["swedish-tm"] = {"blobs": {path.name: "revision"}}
+    monkeypatch.setattr(store, "fetch", lambda repo, name, cancel: tmp_path / name)
+    store.install("tm-small")
+    assert store.exact_translation("File")[0] == "Fil"
+
+
+def test_project_senses_survive_import(store, tmp_path):
+    path = tmp_path / "kontext.csv"
+    path.write_text("source,canonical,context,id\nView,Visa,verb,1\nView,Vy,substantiv,2\nView,Vy,meny,3\n")
+    assert store.import_terms(path) == 3
+    assert {t.context for t in store.terminology("View")} == {"verb", "substantiv", "meny"}
+    assert store.exact_translation("View") is None
+    assert store.exact_translation("View", "verb")[0] == "Visa"
+
+
+def test_placeholder_not_whitespace(quality):
+    for text in ("Välj {file}.", "Välj %s nu.", "Välj <b>filen</b>."):
+        issues = quality.check(Unit("x", text, [text]), spell=False)
+        assert not any(i.tool == "svlang" and i.rule == "interpunktion" for i in issues)
+    issues = quality.check(Unit("x", "Choose", ["Välj  filen."]), spell=False)
+    assert any(i.tool == "svlang" and i.rule == "interpunktion" for i in issues)
+
+
+def test_tmx_plural_order_and_legacy_tail(store, tmp_path):
+    path = tmp_path / "plural.tmx"
+    path.write_text("""<tmx><body/><tu>
+        <tuv xml:lang="en" type="one"><seg>File</seg></tuv>
+        <tuv xml:lang="en" type="other"><seg>Files</seg></tuv>
+        <tuv xml:lang="sv" type="other"><seg>Filer</seg></tuv>
+        <tuv xml:lang="sv" type="one"><seg>Fil</seg></tuv>
+        </tu></tmx>""")
+    assert store.import_memory(path) == 2
+    assert store.exact_translation("File", "singular")[0] == "Fil"
+    assert store.exact_translation("Files", "plural")[0] == "Filer"
+
+
+def test_old_term_cache_is_migrated(tmp_path):
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / "resources.sqlite3") as db:
+        db.execute("CREATE TABLE terms(normalized TEXT,source TEXT,target TEXT,confidence REAL,origin TEXT)")
+        db.execute("INSERT INTO terms VALUES('file','File','Fil',1,'prov')")
+    store = ResourceStore(tmp_path)
+    assert store.exact_translation("File")[0] == "Fil"
+    assert store.terminology("File")[0].context == ""

@@ -16,8 +16,8 @@ from .swedish import diagnostic
 from .importers import check_cancel
 
 
-def spelling_text(target):
-    return re.sub(r"⟦/?\d+⟧|<[^>]+>|https?://\S+|\{[^{}]*\}|%\([^)]+\)[a-z]|%\d*\$?[a-zA-Z\d]+", " ", target)
+def spelling_text(target, replacement=" "):
+    return re.sub(r"⟦/?\d+⟧|<[^>]+>|https?://\S+|\{[^{}]*\}|%\([^)]+\)[a-z]|%\d*\$?[a-zA-Z\d]+", replacement, target)
 
 
 def initial_case(text):
@@ -77,7 +77,9 @@ class Quality:
                 issues.append(Issue("warning", "Ordverk", "inconsistent-capitalization",
                                     f"Källtexten börjar med {expected} bokstav. Översättningen börjar med annat skiftläge.", variant))
         clean = spelling_text(target)
-        for issue in SkrivreglerChecker().check(clean):
+        # Deleting a placeholder creates artificial double spaces and spaces
+        # before punctuation. A non-letter marker keeps the word boundary.
+        for issue in SkrivreglerChecker().check(spelling_text(target, "◊")):
             issues.append(Issue("warning", "svlang", issue.rule, f"{issue.word} → {issue.suggestion}", variant))
         for issue in SvengelskaChecker().check(clean):
             issues.append(Issue("info", "svlang", "svengelska", f"{issue.word}: överväg {issue.suggestion}", variant))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
 import shutil
@@ -15,6 +16,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import polib
+from lxml import etree as ET
 
 from . import __version__
 from .catalog import XML_LANG, atomic_write, digest, localname, parse_xml, text_content
@@ -62,11 +64,26 @@ class ResourceStore:
                 CREATE TRIGGER IF NOT EXISTS memory_delete AFTER DELETE ON memory BEGIN
                     INSERT INTO memory_fts(memory_fts, rowid, source) VALUES('delete', old.id, old.source);
                 END;
-                CREATE TABLE IF NOT EXISTS terms (
-                    normalized TEXT, source TEXT, target TEXT, confidence REAL, origin TEXT,
-                    PRIMARY KEY(normalized, source, target, origin));
                 CREATE TABLE IF NOT EXISTS imports (identity TEXT PRIMARY KEY, digest TEXT, count INTEGER);
             """)
+
+            # Older caches merged project-specific senses. Preserve their entries
+            # and force the next import to reread the source metadata.
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(terms)")}
+            migrate = columns and "context" not in columns
+            if migrate:
+                db.execute("ALTER TABLE terms RENAME TO old_terms")
+            db.execute("""CREATE TABLE IF NOT EXISTS terms (
+                normalized TEXT, source TEXT, target TEXT, confidence REAL, origin TEXT,
+                context TEXT NOT NULL DEFAULT '', entry_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(normalized, source, target, origin, context, entry_id))""")
+            if migrate:
+                db.execute("""INSERT INTO terms(normalized, source, target, confidence, origin)
+                              SELECT normalized, source, target, confidence, origin FROM old_terms""")
+                db.execute("DELETE FROM imports WHERE identity IN (SELECT DISTINCT origin FROM old_terms)")
+                db.execute("DROP TABLE old_terms")
+            db.execute("CREATE INDEX IF NOT EXISTS terms_source ON terms(source)")
 
     @contextmanager
     def connect(self):
@@ -81,6 +98,32 @@ class ResourceStore:
     def counts(self):
         with self.connect() as db:
             return {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in ("memory", "terms")}
+
+    def import_memory(self, path, origin=None, cancel=None):
+        path = Path(path)
+        if path.suffix.lower() != ".tmx":
+            return self.import_po(path, origin, cancel)
+        identity = origin or str(path.absolute())
+        with path.open("rb") as stream, self.connect() as db:
+            check_cancel(cancel)
+            sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            stream.seek(0)
+            old = db.execute("SELECT digest,count FROM imports WHERE identity=?", (identity,)).fetchone()
+            if old and old["digest"] == sha:
+                return old["count"]
+            db.execute("DELETE FROM memory WHERE origin=?", (identity,))
+            count = 0
+            try:
+                for source, target, context in tmx_rows(stream, cancel):
+                    count += db.execute(
+                        "INSERT OR IGNORE INTO memory(source,target,origin,context) VALUES(?,?,?,?)",
+                        (source, target, identity, context)).rowcount
+            except ET.XMLSyntaxError as exc:
+                raise ValueError(f"Ogiltig TMX-fil: {exc}") from exc
+            if not count:
+                raise ValueError("TMX-filen saknar användbara engelska och svenska segmentpar.")
+            db.execute("INSERT OR REPLACE INTO imports VALUES(?,?,?)", (identity, sha, count))
+            return count
 
     def import_po(self, path, origin=None, cancel=None):
         path = Path(path)
@@ -123,8 +166,11 @@ class ResourceStore:
                 confidence = float(row["confidence"]) if row["confidence"] is not None else None
                 if confidence is not None and not 0 <= confidence <= 1:
                     raise ValueError("Termens konsensus ska vara mellan 0 och 1.")
-                db.execute("INSERT OR REPLACE INTO terms VALUES(?,?,?,?,?)",
-                           (row["source"].casefold(), row["source"], row["canonical"], confidence, identity))
+                if not (row["source"] or "").strip() or not (row["canonical"] or "").strip():
+                    raise ValueError("Termfilen innehåller en tom källtext eller översättning.")
+                db.execute("INSERT OR REPLACE INTO terms VALUES(?,?,?,?,?,?,?)",
+                           (row["source"].casefold(), row["source"], row["canonical"], confidence,
+                            identity, row.get("context") or row.get("project") or "", row.get("id") or ""))
                 count += 1
             db.execute("INSERT OR REPLACE INTO imports VALUES(?,?,?)", (identity, sha, count))
         return count
@@ -173,7 +219,8 @@ class ResourceStore:
                 return next(iter(targets)), rows[0]["origin"]
             if targets:
                 return None  # Ambiguous memories need human judgment or AI context.
-            rows = list(db.execute("SELECT target, origin FROM terms WHERE source=?", (source,)))
+            rows = list(db.execute("SELECT target, origin, context FROM terms WHERE source=?", (source,)))
+            rows = [r for r in rows if context and r["context"] == context] or rows
             targets = {r["target"] for r in rows}
             if len(targets) == 1:
                 return next(iter(targets)), "Terminologi · " + rows[0]["origin"]
@@ -192,7 +239,7 @@ class ResourceStore:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM terms WHERE normalized IN (" + ",".join("?" for _ in keys)
                               + ") ORDER BY length(source) DESC, confidence DESC LIMIT ?", (*keys, limit))
-            return [Suggestion(r["source"], r["target"], r["origin"], r["confidence"], kind="term") for r in rows]
+            return [Suggestion(r["source"], r["target"], r["origin"], r["confidence"], r["context"], kind="term") for r in rows]
 
     def fetch(self, repo, filename, cancel=None):
         destination = self.directory / "upstream" / repo / filename
@@ -207,7 +254,7 @@ class ResourceStore:
         same = saved.get("url") == url or bool(blob and saved.get("blob") == blob)
         if destination.exists() and same and saved.get("sha256") == digest(destination.read_bytes()):
             return destination
-        data = download(url, limit=96 * 1024 * 1024, cancel=cancel)
+        data = download(url, limit=(104 if repo == "swedish-tm" else 96) * 1024 * 1024, cancel=cancel)
         atomic_write(destination, data)
         manifest[f"{repo}/{filename}"] = {"url": url, "sha256": digest(data), "revision": revision, "blob": blob}
         atomic_write(manifest_path, json.dumps(manifest, indent=2).encode())
@@ -257,8 +304,12 @@ class ResourceStore:
         if component in {"tm", "tm-small"}:
             for ecosystem in (ECOSYSTEMS if component == "tm" else ("xfce",)):
                 progress(f"Hämtar och indexerar swedish-tm: {ecosystem}")
-                path = self.fetch("swedish-tm", f"sv-{ecosystem}.po", cancel)
-                self.import_po(path, f"swedish-tm/{ecosystem} · CC BY 4.0", cancel)
+                blobs = self.versions.get("swedish-tm", {}).get("blobs", {})
+                filename = "sv-transifex-reviewed.tmx" if ecosystem == "transifex" else f"sv-{ecosystem}.tmx"
+                if filename not in blobs:
+                    filename = f"sv-{ecosystem}.po"
+                path = self.fetch("swedish-tm", filename, cancel)
+                self.import_memory(path, f"swedish-tm/{ecosystem} · CC BY 4.0", cancel)
         elif component == "terms":
             progress("Hämtar och indexerar Swedish FOSS Terminology")
             path = self.fetch("swedish-foss-terminology", "termbank-flat.csv", cancel)
@@ -381,10 +432,68 @@ def term_rows(path):
                     if match:
                         confidence = float(match.group(1)) / 100
             if "en" in terms and "sv" in terms:
-                yield {"source": terms["en"], "canonical": terms["sv"], "confidence": confidence}
+                row = {"source": terms["en"], "canonical": terms["sv"], "confidence": confidence}
+                for note in entry:
+                    if localname(note) != "note" or not text_content(note).lstrip().startswith("{"):
+                        continue
+                    try:
+                        meta = json.loads(text_content(note))
+                    except ValueError:
+                        continue
+                    if isinstance(meta, dict):
+                        for field in ("context", "project", "id"):
+                            if isinstance(meta.get(field), str):
+                                row[field] = meta[field]
+                yield row
     else:
         with Path(path).open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)
-            if not {"source", "canonical", "confidence"}.issubset(reader.fieldnames or []):
-                raise ValueError("Termfilen ska ha kolumnerna source,canonical,confidence.")
-            yield from reader
+            if not {"source", "canonical"}.issubset(reader.fieldnames or []):
+                raise ValueError("Termfilen ska ha kolumnerna source och canonical.")
+            for row in reader:
+                row["confidence"] = row.get("confidence") or None
+                yield row
+
+
+def tmx_rows(stream, cancel):
+    """Stream plain segments. Never guess how to pair plural or inline variants."""
+    events = ET.iterparse(stream, events=("start", "end"), resolve_entities=False, no_network=True)
+    _, root = next(events)
+    if localname(root) != "tmx" or root.getroottree().docinfo.internalDTD:
+        raise ValueError("En TMX-fil utan DTD krävs.")
+    for event, unit in events:
+        if event != "end" or localname(unit) != "tu":
+            continue
+        check_cancel(cancel)
+        parent = unit.getparent()
+        # Some legacy exports append complete units after </body>.
+        if parent is not root and (parent.getparent() is not root or localname(parent) != "body"):
+            raise ValueError("Felaktig struktur i TMX-filen.")
+        variants = {"en": [], "sv": []}
+        context = []
+        for child in unit:
+            if localname(child) == "prop" and child.get("type") in {
+                    "project", "context", "x-context", "x-msgctxt", "component"}:
+                context.append(text_content(child))
+            if localname(child) != "tuv":
+                continue
+            code = re.split("[-_]", child.get(XML_LANG, child.get("lang", "")).lower())[0]
+            if code in variants:
+                segments = [seg for seg in child if localname(seg) == "seg"]
+                value = segments[0].text if len(segments) == 1 and not len(segments[0]) else None
+                variants[code].append((child.get("type", ""), value))
+        source, target = variants["en"], variants["sv"]
+        if len(source) == len(target) == 1:
+            left, right = source[0], target[0]
+            if left[0] == right[0] and (left[1] or "").strip() and (right[1] or "").strip():
+                yield left[1], right[1], " · ".join(context)
+        elif len(source) == len(target) == 2:
+            # Transifex marks some plurals explicitly. Their order can differ.
+            en, sv = dict(source), dict(target)
+            if en.keys() == sv.keys() == {"one", "other"} and all(
+                    (value or "").strip() for value in (*en.values(), *sv.values())):
+                for form, label in (("one", "singular"), ("other", "plural")):
+                    yield en[form], sv[form], " · ".join([*context, label])
+        unit.clear()
+        while unit.getprevious() is not None:
+            del parent[0]

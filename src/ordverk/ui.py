@@ -147,7 +147,7 @@ class Window(Adw.ApplicationWindow):
         for text, action in [("Filer…", "win.open"), ("Mapp med undermappar…", "win.folder"),
                              ("Uppdatera PO från POT…", "win.pot"),
                              ("Diff / patch…", "win.diff"),
-                             ("URL eller GitHub-förråd…", "win.url"), ("Översättningsminne (PO)…", "win.memory"),
+                             ("URL eller GitHub-förråd…", "win.url"), ("Översättningsminne (PO eller TMX)…", "win.memory"),
                              ("Terminologi (TBX / CSV)…", "win.terms"), ("GitHub / Weblate / Transifex / Crowdin…", "win.connections")]:
             menu.append(text, action)
         import_button = Gtk.MenuButton(label="Importera", menu_model=menu, css_classes=["suggested-action"])
@@ -1022,6 +1022,8 @@ class Window(Adw.ApplicationWindow):
         for term in terms:
             self.term_box.append(label(f"{term.source} → {term.target}", wrap=True))
             consensus = f"{term.score:.0%} konsensus" if term.score is not None else "Konsensus inte angiven"
+            if term.context:
+                self.term_box.append(label(term.context[:200], "caption", wrap=True))
             self.term_box.append(label(f"{consensus} · {term.origin}", "caption", wrap=True))
         if not terms:
             self.term_box.append(label("Inga matchande termer.", "dim-label"))
@@ -1332,11 +1334,11 @@ class Window(Adw.ApplicationWindow):
 
     def choose_resource(self, kind):
         def load(path):
-            operation = self.store.import_po if kind == "memory" else self.store.import_terms
+            operation = self.store.import_memory if kind == "memory" else self.store.import_terms
             self.job("Indexerar språkresurs…", lambda cancel: operation(path, cancel=cancel),
                      lambda count: (self.toast(f"{count} poster importerades."), self.refresh_suggestions()))
         self.file_dialog("Importera översättningsminne" if kind == "memory" else "Importera terminologi", load,
-                         patterns=["*.po"] if kind == "memory" else ["*.tbx", "*.csv"])
+                         patterns=["*.po", "*.tmx"] if kind == "memory" else ["*.tbx", "*.csv"])
 
     def export_report(self):
         if not self.report_ready:
