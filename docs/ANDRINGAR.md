@@ -1,4 +1,8 @@
-# Ändringslogg
+# Changelog
+
+## 0.7.1 — December 17, 2026
+
+Fix quality checks with the standalone Linux l10n-lint package. Ordverk checks the standard Python import path before trying the standalone installation directory.
 
 ## 0.7 — 17 december 2026
 

@@ -1,3 +1,9 @@
+ordverk (0.7.1-1) unstable; urgency=medium
+
+  * Fix quality checks with the standalone Linux l10n-lint package.
+
+ -- Daniel Nylander <daniel@danielnylander.se>  Thu, 17 Dec 2026 20:26:00 +0100
+
 ordverk (0.7-1) unstable; urgency=medium
 
   * Ordverk visar förlopp och statistik redan när en fil öppnas. Importguiden och redigeraren har fått tydligare statusvisning. Minnet hanterar nu även uppdelade pluralformer och prioriterar rätt sammanhang.

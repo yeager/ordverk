@@ -1,5 +1,5 @@
 Name:           ordverk
-Version:        0.7
+Version:        0.7.1
 Release:        1%{?dist}
 Summary:        Swedish translation workbench for Linux
 License:        GPL-3.0-or-later
@@ -55,6 +55,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.yeager.Ordv
 %{_mandir}/man1/ordverk.1*
 
 %changelog
+* Thu Dec 17 2026 Daniel Nylander <daniel@danielnylander.se> - 0.7.1-1
+- Fix quality checks with the standalone Linux l10n-lint package.
+
 * Mon Nov 23 2026 Daniel Nylander <daniel@danielnylander.se> - 0.6-1
 - Search translation memory by both source and current translation.
 - Use the Swedish term luddig for fuzzy translation status.
