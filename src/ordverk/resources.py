@@ -106,7 +106,8 @@ class ResourceStore:
         identity = origin or str(path.absolute())
         with path.open("rb") as stream, self.connect() as db:
             check_cancel(cancel)
-            sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            # Parsing changes can alter contexts even for byte-identical input.
+            sha = "tmx-v2:" + hashlib.file_digest(stream, "sha256").hexdigest()
             stream.seek(0)
             old = db.execute("SELECT digest,count FROM imports WHERE identity=?", (identity,)).fetchone()
             if old and old["digest"] == sha:
@@ -467,6 +468,10 @@ def tmx_rows(stream, cancel):
     _, root = next(events)
     if localname(root) != "tmx" or root.getroottree().docinfo.internalDTD:
         raise ValueError("En TMX-fil utan DTD krävs.")
+    # Some exporters split one and other across separate units. An unpaired
+    # "other" is also used for ordinary strings, so require a matching "one".
+    singular_ids = set()
+    pending_other = []
     for event, unit in events:
         if event != "end" or localname(unit) != "tu":
             continue
@@ -475,6 +480,8 @@ def tmx_rows(stream, cancel):
         # Some legacy exports append complete units after </body>.
         if parent is not root and (parent.getparent() is not root or localname(parent) != "body"):
             raise ValueError("Felaktig struktur i TMX-filen.")
+        forms = {text_content(child).strip() for child in unit
+                 if localname(child) == "prop" and child.get("type") == "plural-form"}
         variants = {"en": [], "sv": []}
         context = []
         for child in unit:
@@ -492,8 +499,19 @@ def tmx_rows(stream, cancel):
         if len(source) == len(target) == 1:
             left, right = source[0], target[0]
             if left[0] == right[0] and (left[1] or "").strip() and (right[1] or "").strip():
-                yield left[1], right[1], " · ".join(context)
-        elif len(source) == len(target) == 2:
+                form = next(iter(forms), "")
+                identity = re.sub(r"(?:#|:plural[:-])(?:one|other)$", "", unit.get("tuid", ""))
+                if len(forms) > 1 or (form and left[0] and form != left[0]):
+                    pass  # Conflicting metadata is not a usable translation.
+                elif form == "one":
+                    if identity:
+                        singular_ids.add(identity)
+                    yield left[1], right[1], " · ".join([*context, "singular"])
+                elif form == "other" and identity:
+                    pending_other.append((identity, left[1], right[1], context))
+                elif not form or form == "other":
+                    yield left[1], right[1], " · ".join(context)
+        elif len(source) == len(target) == 2 and not forms:
             # Transifex marks some plurals explicitly. Their order can differ.
             en, sv = dict(source), dict(target)
             if en.keys() == sv.keys() == {"one", "other"} and all(
@@ -503,3 +521,8 @@ def tmx_rows(stream, cancel):
         unit.clear()
         while unit.getprevious() is not None:
             del parent[0]
+    for identity, source, target, context in pending_other:
+        check_cancel(cancel)
+        if identity in singular_ids:
+            context.append("plural")
+        yield source, target, " · ".join(context)

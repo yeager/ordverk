@@ -1533,8 +1533,9 @@ class Window(Adw.ApplicationWindow):
                              ("reviewed", "Godkända"), ("needs_review", "Att granska")):
             column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             figures[key] = label("–", "title-1")
+            figures[key].set_selectable(False)
             column.append(figures[key])
-            column.append(label(caption, "caption"))
+            column.append(Gtk.Label(label=caption, xalign=0, css_classes=["caption"]))
             counters.append(column)
         overview.append(counters)
         completion = Gtk.ProgressBar(show_text=True)
@@ -1606,7 +1607,10 @@ class Window(Adw.ApplicationWindow):
                     progress.pulse()
                 else:
                     progress.set_fraction(meter.fraction)
-                    progress.set_text(f"Språk och stavning · {meter.current} av {meter.total} varianter · {meter.fraction:.0%}")
+                    unit = "strängar" if meter.total == len(running.units) else "varianter"
+                    if meter.total == 1:
+                        unit = "sträng"
+                    progress.set_text(f"Språk och stavning · {meter.current} av {meter.total} {unit} · {meter.fraction:.0%}")
             else:
                 phase.set_label("Kvalitetskontroll")
             if progress_only:
@@ -1624,7 +1628,9 @@ class Window(Adw.ApplicationWindow):
                 figure.set_label(f"{getattr(total, key):,}".replace(",", " "))
             completion.set_fraction(total.fraction)
             completion.set_text(f"{total.fraction:.0%} översatt")
-            details.set_label(f"{total.translated_variants} av {total.variants} varianter ifyllda · Stavningskontroll med {spelling}")
+            variant_text = (f"{total.translated_variants} av {total.variants} varianter ifyllda · "
+                            if total.variants != total.total else "")
+            details.set_label(f"{variant_text}Stavningskontroll med {spelling}")
             notes.set_label(f"Tillämpade förslag under sessionen · {self.session_statistics['memory']} från språkresurser och "
                             f"{self.session_statistics['ai']} från AI.\n"
                             "Godkända strängar är manuellt granskade. Även osparade ändringar räknas. "

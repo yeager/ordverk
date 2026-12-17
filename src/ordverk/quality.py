@@ -176,7 +176,10 @@ class Quality:
                             errors.add(unit.key)
                         elif issue.severity == "warning":
                             warnings.add(unit.key)
-                    preview(f"Hittills · Fel i {len(errors)} · Varningar i {len(warnings)}")
+                    error_unit = "sträng" if len(errors) == 1 else "strängar"
+                    warning_unit = "sträng" if len(warnings) == 1 else "strängar"
+                    preview(f"Hittills · {len(errors)} {error_unit} med fel · "
+                            f"{len(warnings)} {warning_unit} med varningar")
                 progress("Kontrollerar språk och stavning…", completed, len(variants))
         # Per-string diagnostics carry exact keys even for duplicate texts and JSON.
         # Keep additional file-level rules (e.g. plural headers) in the report.

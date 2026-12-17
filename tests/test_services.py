@@ -381,3 +381,40 @@ def test_tm_prefers_requested_context_before_limiting_and_deduplicating(store):
     assert sum(hit.target == "Hem" for hit in hits) == 1
     assert store.memory("Home", "skrivare", limit=1)[0].target == "Kör hem"
     assert store.exact_translation("Home") is None
+
+
+@pytest.mark.parametrize("suffix", ["#one", ":plural:one", ":plural-one"])
+def test_split_tmx_forms_preserve_context_in_reverse_order(store, tmp_path, suffix):
+    path = tmp_path / "forms.tmx"
+
+    def entry(key, form, sv):
+        return (f'<tu tuid="{key}"><prop type="component">spel</prop>'
+                f'<tuv xml:lang="en"><seg>Selected</seg></tuv>'
+                f'<tuv xml:lang="sv"><seg>{sv}</seg></tuv>'
+                f'<prop type="plural-form">{form}</prop></tu>')
+
+    other = "a#other" if suffix == "#one" else "a"
+    path.write_text("<tmx><body>" + entry(other, "other", "Valda")
+                    + entry("b", "other", "Markerad")
+                    + entry("a" + suffix, "one", "Vald") + "</body></tmx>")
+    assert store.import_memory(path) == 3
+    assert store.exact_translation("Selected") is None
+    assert store.exact_translation("Selected", "spel · singular")[0] == "Vald"
+    assert store.exact_translation("Selected", "spel · plural")[0] == "Valda"
+    assert store.exact_translation("Selected", "spel")[0] == "Markerad"
+
+
+def test_review_preview_reports_finished_variants_and_groups_errors(quality, monkeypatch):
+    from ordverk.quality import Issue
+    catalog = Catalog("sv.json", b'[{"source":"A","target":"B"},{"source":"C","target":"D"}]')
+    monkeypatch.setattr(quality, "spelling", lambda *_: [])
+    monkeypatch.setattr(quality, "check", lambda *_a, **_kw: [
+        Issue("error", "test", "tag", "Tagg"),
+        Issue("error", "test", "number", "Tal"),
+    ])
+    counts, progress = [], []
+    quality.catalog(catalog, progress=lambda *args: progress.append(args), preview=counts.append)
+    assert progress[0] == ("Kontrollerar filens struktur…",)
+    assert [row[1:] for row in progress[1:]] == [(0, 2), (1, 2), (2, 2), (2, 2)]
+    assert counts == ["Hittills · 1 sträng med fel · 0 strängar med varningar",
+                      "Hittills · 2 strängar med fel · 0 strängar med varningar"]

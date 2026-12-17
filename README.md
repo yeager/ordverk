@@ -56,6 +56,8 @@ Systemets språkinställningar ändras inte.
 - **Språkresurser**: egna PO- och TMX-minnen och TBX/CSV-termbanker via importmenyn.
   TMX-importen läser ett engelskt och ett svenskt textsegment per enhet.
   Pluralformer med uttryckliga märkningar `one` och `other` paras efter märkningen.
+  Om singular och plural ligger i skilda enheter med samma grund-ID används även
+  fältet `plural-form`. En ensam `other` räknas som en vanlig sträng.
   Tvetydiga varianter och segment med inbäddade XML-koder hoppas över.
   CSV kräver `source` och `canonical`. Kolumnen `confidence` är valfri.
 
