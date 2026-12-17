@@ -96,7 +96,10 @@ jobs:
           python3 scripts/native_sources.py /tmp/native
           mkdir -p /tmp/rpmbuild/SOURCES /tmp/rpmbuild/SPECS
           cp /tmp/native/l10n-lint-*.tar.gz /tmp/native/svlang-*.tar.gz /tmp/native/ordverk-*.tar.gz /tmp/rpmbuild/SOURCES/
-          cp /tmp/native/*.spec packaging/rpm/ordverk.spec /tmp/rpmbuild/SPECS/
+          fluent=/tmp/rpmbuild/SOURCES/fluent.syntax-0.19.0.tar.gz
+          curl --retry 3 -fsSL "$(awk '/^Source0:/ {print $2}' packaging/rpm/python-fluent-syntax.spec)" -o "$fluent"
+          echo "920326d7f46864b9758f0044e9968e3112198bc826acee16ddd8f11d359004fd  $fluent" | sha256sum -c -
+          cp /tmp/native/*.spec packaging/rpm/*.spec /tmp/rpmbuild/SPECS/
           for spec in /tmp/rpmbuild/SPECS/*.spec; do
             rpmbuild --define '_topdir /tmp/rpmbuild' -ba "$spec"
           done
