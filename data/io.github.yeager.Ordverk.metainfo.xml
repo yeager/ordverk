@@ -15,6 +15,7 @@
   <developer id="io.github.yeager"><name>Daniel Nylander</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7" date="2026-12-17"><description><p>Ordverk visar förlopp och statistik redan när en fil öppnas. Importguiden och redigeraren har fått tydligare statusvisning. Minnet hanterar nu även uppdelade pluralformer och prioriterar rätt sammanhang.</p></description></release>
     <release version="0.6" date="2026-11-23">
       <description>
         <p>Översättningsminnet söker både på originalsträngen och den aktuella översättningen. Träffarnas likhet beräknas mot originalsträngen. Svenska kvalitetsmeddelanden använder nu luddig för PO-statusen fuzzy.</p>

@@ -1,5 +1,5 @@
 Name:           ordverk
-Version:        0.6
+Version:        0.7
 Release:        1%{?dist}
 Summary:        Swedish translation workbench for Linux
 License:        GPL-3.0-or-later

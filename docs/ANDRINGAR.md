@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## 0.7 — 17 december 2026
+
+Ordverk visar förlopp och statistik redan när en fil öppnas. Importguiden och redigeraren har fått tydligare statusvisning. Minnet hanterar nu även uppdelade pluralformer och prioriterar rätt sammanhang.
+
 ## 0.6 — 23 november 2026
 
 - Översättningsminnet söker även på den aktuella översättningen. Likheten visas
