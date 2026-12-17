@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 LIBRARIES = {
     "l10n-lint": ("1.21.4", "27ee6ae7860514ddbaaaa08d3cb06c8ead28f69f", "29000e6426d8d72af520586b94ca710e2197ad45579484e132afbe9b68186180", "GPL-3.0-or-later", "l10n_lint l10n_lint_gtk l10n_project print_helper", "l10n-lint l10n-lint-gtk"),
-    "svlang": ("0.2.2", "5c54d9ec29a3e8dd0158ed6d33498830f823617f", "df560284453b337ef2ccdb823039bf3afd71042b9808d325a1603fbb04dd56e2", "MIT", "svlang", "svlang"),
+    "svlang": ("0.3.6", "a63775e256d908e2944fe65345c0617ac7506f84", "f05ddf0880e83558c21ad58aa0442e8e36642f59813387d0292b4d534ff20b02", "MIT", "svlang", "svlang"),
 }
 
 

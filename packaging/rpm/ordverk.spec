@@ -18,7 +18,7 @@ Requires:       gettext
 Requires:       python3dist(polib) >= 1.2
 Requires:       python3dist(lxml) >= 5
 Requires:       python3dist(l10n-lint) >= 1.21.4
-Requires:       python3dist(svlang) >= 0.2.2
+Requires:       python3dist(svlang) >= 0.3.6
 Recommends:     hunspell
 Recommends:     aspell
 Recommends:     python3-keyring

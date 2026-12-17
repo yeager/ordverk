@@ -6,7 +6,7 @@ ordverk_python="${ORDVERK_PYTHON:-/usr/bin/python3}"
 "$ordverk_python" -m venv --system-site-packages "$ordverk_root/.venv"
 "$ordverk_root/.venv/bin/python" -m pip install \
   'l10n-lint @ git+https://github.com/yeager/l10n-lint.git@27ee6ae7860514ddbaaaa08d3cb06c8ead28f69f' \
-  'svlang @ git+https://github.com/yeager/svlang.git@5c54d9ec29a3e8dd0158ed6d33498830f823617f'
+  'svlang @ git+https://github.com/yeager/svlang.git@a63775e256d908e2944fe65345c0617ac7506f84'
 "$ordverk_root/.venv/bin/python" -m pip install -e "$ordverk_root[secrets]"
 if [[ "${1:-}" == "--desktop" ]]; then
   "$ordverk_root/.venv/bin/python" "$ordverk_root/scripts/install_desktop.py"
