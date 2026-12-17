@@ -12,6 +12,7 @@ from pathlib import Path
 from .gtk_support import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import __version__
+from .appearance import install_style, status_style
 from .ai_context import catalog_context
 from .ai_providers import is_configured, provider_for
 from .selection import FILTERS, matches
@@ -31,7 +32,7 @@ from .po_header import stamp_translator, translator_identity
 from .pot_dialog import choose_template
 from .diffs import parse_diff, propose_diff
 from .settings import Settings
-from .statistics import statistics
+from .statistics import statistics, sum_statistics
 from .workflow import apply_changes, batch_translate
 
 
@@ -75,6 +76,40 @@ class UnitRow(GObject.Object):
         self.number = number
 
 
+class UnitList(GObject.Object, Gio.ListModel):
+    """Keep the original file order and create GTK rows only when requested."""
+
+    def __init__(self):
+        super().__init__()
+        self.entries = []
+        self._rows = {}
+
+    def do_get_item_type(self):
+        return UnitRow.__gtype__
+
+    def do_get_n_items(self):
+        return len(self.entries)
+
+    def do_get_item(self, position):
+        if not 0 <= position < len(self.entries):
+            return None
+        if position not in self._rows:
+            number, unit = self.entries[position]
+            self._rows[position] = UnitRow(unit, number)
+        return self._rows[position]
+
+    def replace(self, entries):
+        previous = len(self.entries)
+        self.entries = entries
+        self._rows.clear()
+        if previous or entries:
+            self.items_changed(0, previous, len(entries))
+
+    def refresh_marks(self):
+        for row in list(self._rows.values()):
+            row.emit("changed")
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, application, *, settings=None, store=None, startup=True):
         super().__init__(application=application, title="Ordverk", default_width=1440, default_height=920)
@@ -93,6 +128,9 @@ class Window(Adw.ApplicationWindow):
         self.quality_cancel = threading.Event()
         self.quality_meter = None
         self.quality_progress = LatestProgress()
+        self.quality_preview = LatestProgress()
+        self.quality_phase = ""
+        self.quality_live = ""
         self.check_future = None
         self.check_generation = 0
         self.job_cancel, self.resource_cancel = threading.Event(), threading.Event()
@@ -136,6 +174,7 @@ class Window(Adw.ApplicationWindow):
             self.schedule_check()
 
     def _build(self):
+        install_style(self.get_display())
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -157,7 +196,9 @@ class Window(Adw.ApplicationWindow):
         header.pack_start(self.save_button)
         header.pack_start(button("Exportera…", self.export_files))
         header.pack_start(button("Föröversätt…", self.pretranslate))
-        header.pack_end(button("Inställningar", lambda: Preferences(self).present(), "emblem-system-symbolic"))
+        preferences = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text="Inställningar")
+        preferences.connect("clicked", lambda *_: Preferences(self).present())
+        header.pack_end(preferences)
         more = Gio.Menu()
         for text, action in [("Spara som…", "win.save-as"), ("Koppla käll-JSON…", "win.reference"),
                              ("Kör importguiden igen…", "win.guide"), ("Granska hela filen", "win.review-file"),
@@ -183,6 +224,9 @@ class Window(Adw.ApplicationWindow):
         toolbar.append(button("Statistik", self.show_statistics, "view-list-symbolic"))
         toolbar.append(button("Granska fil", lambda: self.review_catalogs([self.catalog]) if self.catalog else None,
                               "object-select-symbolic"))
+        support_toggle = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", active=True,
+                                          tooltip_text="Visa eller dölj språkstöd")
+        toolbar.append(support_toggle)
         root.append(toolbar)
         summary = Gtk.Box(spacing=24, margin_start=18, margin_end=18, margin_bottom=12)
         self.statistics_labels = {}
@@ -203,11 +247,16 @@ class Window(Adw.ApplicationWindow):
         root.append(self.quality_status)
         quality_controls = Gtk.Box(spacing=8, margin_start=18, margin_end=18, margin_bottom=8)
         self.quality_bar = Gtk.ProgressBar(show_text=True, hexpand=True, visible=False)
+        for bar in (self.completion, self.quality_bar):
+            bar.add_css_class("ordverk-meter")
         self.quality_stop = button("Avbryt kvalitetsgranskning", self.cancel_quality)
         self.quality_stop.set_visible(False)
         quality_controls.append(self.quality_bar)
         quality_controls.append(self.quality_stop)
         root.append(quality_controls)
+        self.workspace_controls = (toolbar, summary, self.quality_status, quality_controls)
+        for control in self.workspace_controls:
+            control.set_visible(False)
         root.append(Gtk.Separator())
         self.stack = Gtk.Stack(vexpand=True)
         root.append(self.stack)
@@ -220,14 +269,19 @@ class Window(Adw.ApplicationWindow):
         welcome_buttons.append(label("Du kan också släppa filer och mappar här.", "dim-label"))
         welcome.set_child(welcome_buttons)
         self.stack.add_named(welcome, "welcome")
+        opening = Adw.StatusPage(title="Öppnar översättning", icon_name="document-open-symbolic")
+        self.opening_bar = Gtk.ProgressBar(width_request=320, halign=Gtk.Align.CENTER)
+        opening.set_child(self.opening_bar)
+        self.stack.add_named(opening, "opening")
+        self.opening = opening
 
         workspace = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=335,
                               resize_start_child=False, shrink_start_child=False, shrink_end_child=False)
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, width_request=260,
                        margin_start=12, margin_end=12, margin_top=14, margin_bottom=12)
-        left.append(label("STRÄNGAR", "heading"))
+        left.append(label("Strängar", "title-3"))
         self.search = Gtk.SearchEntry(placeholder_text="Sök källtext, svenska eller kontext")
-        self.search.connect("search-changed", lambda _: self.filter_units())
+        self.search.connect("search-changed", lambda _: self.filter_units(search_only=True))
         left.append(self.search)
         self.filter = Gtk.DropDown.new_from_strings([title for _, title in FILTERS])
         self.filter.set_tooltip_text("Kvalitetsfilter visar hittills hittade avvikelser. Granska fil uppdaterar alla strängar. Ändringar sedan import jämförs även efter sparning.")
@@ -237,26 +291,31 @@ class Window(Adw.ApplicationWindow):
         marked_controls.append(button("Markera visade", lambda: self.mark_visible(True)))
         marked_controls.append(button("Rensa", lambda: self.mark_visible(False)))
         left.append(marked_controls)
-        self.unit_store = Gio.ListStore.new(UnitRow)
+        self.unit_store = UnitList()
         self.selection = Gtk.SingleSelection(model=self.unit_store, autoselect=False)
         self.selection.connect("notify::selected-item", self.select_unit)
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self.setup_row)
         factory.connect("bind", self.bind_row)
         factory.connect("unbind", self.unbind_row)
-        self.unit_list = Gtk.ListView(model=self.selection, factory=factory, css_classes=["navigation-sidebar"])
+        self.unit_list = Gtk.ListView(model=self.selection, factory=factory, css_classes=["navigation-sidebar", "ordverk-list"])
         left.append(scroll(self.unit_list, vexpand=True))
         self.list_count = label("", "dim-label")
         left.append(self.list_count)
-        workspace.set_start_child(left)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ordverk-sidebar"])
+        sidebar.append(left)
+        left.set_vexpand(True)
+        workspace.set_start_child(sidebar)
 
         right = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=630,
                           resize_start_child=True, resize_end_child=False, shrink_start_child=False, shrink_end_child=False)
         editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, width_request=360,
                          margin_start=22, margin_end=22, margin_top=20, margin_bottom=20)
         caption = Gtk.Box(spacing=8)
-        caption.append(label("ÖVERSÄTTNING", "heading"))
-        self.unit_status = Gtk.Label(hexpand=True, xalign=1, css_classes=["dim-label"])
+        self.editor_title = label("Översättning", "title-3")
+        caption.append(self.editor_title)
+        self.editor_title.set_hexpand(True)
+        self.unit_status = Gtk.Label(css_classes=["ordverk-badge", "heading"])
         caption.append(self.unit_status)
         editor.append(caption)
         self.context_label = label("", "dim-label", wrap=True)
@@ -267,6 +326,8 @@ class Window(Adw.ApplicationWindow):
         editor.append(label("Källtext", "heading"))
         self.source_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                         left_margin=12, right_margin=12, top_margin=12, bottom_margin=12)
+        editor.add_css_class("ordverk-editor")
+        self.source_view.add_css_class("ordverk-source")
         editor.append(scroll(self.source_view, min_content_height=100, max_content_height=200, css_classes=["card"]))
         target_caption = Gtk.Box(spacing=8)
         target_caption.append(label("Svenska", "heading"))
@@ -278,7 +339,7 @@ class Window(Adw.ApplicationWindow):
         self.target_buffer = self.target_view.get_buffer()
         self.target_buffer.set_enable_undo(True)
         self.target_buffer.connect("changed", self.target_changed)
-        editor.append(scroll(self.target_view, min_content_height=150, vexpand=True, css_classes=["card"]))
+        editor.append(scroll(self.target_view, min_content_height=145, vexpand=True, css_classes=["card", "ordverk-entry"]))
         controls = Gtk.Box(spacing=8)
         self.ai_button = button("Föreslå med AI", self.request_ai, "system-search-symbolic")
         controls.append(self.ai_button)
@@ -286,7 +347,9 @@ class Window(Adw.ApplicationWindow):
         self.review_button = button("Markera granskad", self.mark_reviewed, "object-select-symbolic", "suggested-action")
         controls.append(self.review_button)
         editor.append(controls)
-        editor.append(button("Visa kontext till AI", self.preview_ai_context))
+        context_button = button("Visa kontext till AI", self.preview_ai_context, "dialog-information-symbolic", "flat")
+        context_button.set_halign(Gtk.Align.START)
+        editor.append(context_button)
         self.notes = label("", "dim-label", wrap=True)
         editor.append(self.notes)
         self.issue_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -296,12 +359,11 @@ class Window(Adw.ApplicationWindow):
         expander = Gtk.Expander(label="Kvalitetskontroller", expanded=True)
         expander.set_child(scroll(self.issue_box, min_content_height=110, max_content_height=190))
         editor.append(expander)
-        right.set_start_child(editor)
+        right.set_start_child(scroll(editor, min_content_width=390))
 
         help_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, width_request=310,
                              margin_start=18, margin_end=18, margin_top=20, margin_bottom=20)
-        help_panel.append(label("SPRÅKSTÖD", "heading"))
-        help_panel.append(label("Förslag med sammanhang", "title-3"))
+        help_panel.append(label("Språkstöd", "title-3"))
         help_panel.append(label("Bedöm alltid träffen i sitt nya sammanhang.", "dim-label", wrap=True))
         self.suggestion_bar = Gtk.ProgressBar(show_text=True, visible=False)
         help_panel.append(self.suggestion_bar)
@@ -321,7 +383,9 @@ class Window(Adw.ApplicationWindow):
                            ("SAOL · SO · SAOB", "https://svenska.se/"),
                            ("Rikstermbanken", "https://www.rikstermbanken.se/")]:
             help_panel.append(Gtk.LinkButton(uri=uri, label=title, halign=Gtk.Align.START))
-        right.set_end_child(scroll(help_panel))
+        support = scroll(help_panel, min_content_width=275, css_classes=["ordverk-sidebar"])
+        right.set_end_child(support)
+        support_toggle.connect("toggled", lambda toggle: support.set_visible(toggle.get_active()))
         workspace.set_end_child(right)
         self.stack.add_named(workspace, "workspace")
 
@@ -405,18 +469,20 @@ class Window(Adw.ApplicationWindow):
             return False
         GLib.idle_add(run)
 
-    def job(self, text, operation, done):
+    def job(self, text, operation, done, *, immediate=False):
         if self.busy:
             self.toast("Låt det pågående arbetet bli klart eller avbryt det först.")
             return
         self.busy = True
         self.pending_progress.take()
-        self.job_meter = ProgressState()
+        self.job_meter = ProgressState(delay=0) if immediate else ProgressState()
         self.start_progress_timer()
         self.job_cancel = threading.Event()
         self.progress.start()
         self.cancel_button.set_visible(True)
         self.status.set_label(text)
+        if immediate:
+            self.tick_progress()
         future = self.executor.submit(operation, self.job_cancel)
 
         def complete(f):
@@ -425,6 +491,8 @@ class Window(Adw.ApplicationWindow):
                 self.busy = False
                 self.job_meter = None
                 self.job_bar.set_visible(False)
+                if self.stack.get_visible_child_name() == "opening":
+                    self.stack.set_visible_child_name("welcome")
                 self.stack.set_sensitive(True)
                 self.progress.stop()
                 self.cancel_button.set_visible(False)
@@ -458,20 +526,32 @@ class Window(Adw.ApplicationWindow):
         update = self.quality_progress.take()
         if update and self.quality_meter:
             text, current, total = update
+            self.quality_phase = text
             self.quality_meter.update(current, total)
             self.quality_bar.set_tooltip_text(text)
-        for meter, bar in ((self.job_meter, self.job_bar), (self.resource_meter, self.resource_bar),
+        preview = self.quality_preview.take()
+        if preview and self.quality_meter:
+            self.quality_live = preview[0]
+            if self.catalog is self.quality_running and not self.quality_cancel.is_set():
+                self.quality_status.set_label(self.quality_live)
+        opening = self.stack.get_visible_child_name() == "opening"
+        if opening:
+            self.opening.set_description(GLib.markup_escape_text(self.status.get_label()))
+            self.opening_bar.pulse()
+        for meter, bar in ((None if opening else self.job_meter, self.job_bar), (self.resource_meter, self.resource_bar),
                            (self.check_meter, self.check_bar), (self.suggestion_meter, self.suggestion_bar),
                            (self.quality_meter, self.quality_bar)):
             visible = meter is not None and meter.visible()
             bar.set_visible(visible)
             if visible:
                 if meter.fraction is None:
-                    bar.set_text("Arbetar…")
+                    bar.set_text(self.quality_phase if meter is self.quality_meter else
+                                 self.status.get_label() if meter is self.job_meter else "Arbetar…")
                     bar.pulse()
                 else:
                     bar.set_fraction(meter.fraction)
-                    bar.set_text(f"{meter.current} av {meter.total} · {meter.fraction:.0%}")
+                    prefix = "Kontrollerade varianter · " if meter is self.quality_meter else ""
+                    bar.set_text(f"{prefix}{meter.current} av {meter.total} · {meter.fraction:.0%}")
         self.refresh_statistics_views(progress_only=True)
         self.quality_stop.set_visible(self.quality_meter is not None and self.quality_meter.visible())
         self.resource_stop.set_visible(self.resource_meter is not None and self.resource_meter.visible())
@@ -609,7 +689,14 @@ class Window(Adw.ApplicationWindow):
         return True
 
     def import_paths(self, paths):
-        self.job("Importerar…", lambda cancel: import_sources(paths, progress=self.progress_message, cancel=cancel), self.finish_import)
+        paths = list(paths)
+        if not paths:
+            return
+        if not self.busy and not self.catalogs:
+            self.stack.set_visible_child_name("opening")
+        text = f"Läser {Path(paths[0]).name}" if len(paths) == 1 else "Söker efter översättningsfiler…"
+        self.job(text, lambda cancel: import_sources(paths, progress=self.progress_message, cancel=cancel),
+                 self.finish_import, immediate=True)
 
     def finish_import(self, result):
         new = []
@@ -622,20 +709,21 @@ class Window(Adw.ApplicationWindow):
         self.catalogs.extend(new)
         self.refresh_files()
         if new:
+            self.loading = True
             self.file_picker.set_selected(first)
+            self.loading = False
             self.select_catalog()
             self.stack.set_visible_child_name("workspace")
-        self.status.set_label(f"{len(new)} filer importerades" + (" · importen avbröts" if result.cancelled else ""))
+        self.status.set_label(("1 fil importerades" if len(new) == 1 else f"{len(new)} filer importerades") + (" · importen avbröts" if result.cancelled else ""))
         if result.errors:
             self.show_report("Importresultat", result.errors)
         if new and self.settings.auto_review_imports:
             self.queue_quality(new)
         if new:
-            self.show_statistics(catalogs=new, title="Importstatistik")
-        if new and not result.cancelled:
-            if self.settings.show_import_guide or any(c.language and not c.language.lower().startswith("sv") for c in new):
-                ImportGuide(self, new).present()
-            else:
+            guide = not result.cancelled and (self.settings.show_import_guide or any(
+                c.language and not c.language.lower().startswith("sv") for c in new))
+            self.show_statistics(catalogs=new, title="Importstatistik", guide=guide)
+            if not guide and not result.cancelled:
                 self.start_workflow(new, self.settings.import_purpose, self.settings.import_automatic,
                                     self.settings.automatic_use_ai)
 
@@ -648,7 +736,10 @@ class Window(Adw.ApplicationWindow):
     def update_quality_view(self, *, refilter=False):
         if not self.catalog:
             return
-        self.quality_status.set_label(self.quality_index(self.catalog).summary(self.catalog))
+        if self.catalog is self.quality_running:
+            self.quality_status.set_label(self.quality_index(self.catalog).state)
+        else:
+            self.quality_status.set_label(self.quality_index(self.catalog).summary(self.catalog))
         self.refresh_statistics_views()
         kind = FILTERS[self.filter.get_selected()][0]
         if refilter and kind.startswith("quality-"):
@@ -656,7 +747,7 @@ class Window(Adw.ApplicationWindow):
             expected = [u for u in self.catalog.units
                         if matches(u, kind, quality_groups=self.quality_groups(self.catalog, u))
                         and (not query or query in "\n".join([u.source, *u.targets, u.context, u.notes]).casefold())]
-            if [id(row.unit) for row in self.unit_store] != [id(u) for u in expected]:
+            if [id(u) for _, u in self.unit_store.entries] != [id(u) for u in expected]:
                 self.filter_units()
 
     def queue_quality(self, catalogs):
@@ -676,13 +767,18 @@ class Window(Adw.ApplicationWindow):
         index = self.quality_index(catalog)
         index.state = "Kvalitetsgranskning pågår"
         self.quality_progress.take()
-        self.quality_meter = ProgressState()
+        self.quality_preview.take()
+        self.quality_live = ""
+        self.quality_phase = "Förbereder kvalitetsgranskningen…"
+        self.quality_meter = ProgressState(delay=0)
+        self.tick_progress()
         self.start_progress_timer()
         self.update_quality_view()
 
         def run():
             snapshot = copy.deepcopy(catalog)
-            issues = quality.catalog(snapshot, cancel=cancel, progress=self.quality_progress.put)
+            issues = quality.catalog(snapshot, cancel=cancel, progress=self.quality_progress.put,
+                                     preview=self.quality_preview.put)
             return snapshot, issues
 
         def done(future):
@@ -738,11 +834,13 @@ class Window(Adw.ApplicationWindow):
         if i >= len(self.catalogs):
             return
         self.catalog = self.catalogs[i]
+        for control in self.workspace_controls:
+            control.set_visible(True)
         self.title_widget.set_subtitle(self.catalog.name)
         self.file_picker.set_tooltip_text(self.catalog.origin)
         self.save_button.set_sensitive(True)
-        self.filter_units()
         self.update_statistics()
+        self.filter_units()
 
     def setup_row(self, _factory, item):
         outer = Gtk.Box(spacing=6)
@@ -778,6 +876,7 @@ class Window(Adw.ApplicationWindow):
         state = target.get_next_sibling()
         source.set_label(f"{item.get_item().number}. " + unit.source.replace("\n", " ↵ "))
         target.set_label((unit.targets[0] or "Skriv en svensk översättning…").replace("\n", " ↵ "))
+        status_style(state, unit.status)
         state.set_label(unit.status + (" · " + unit.context[:40] if unit.context else ""))
 
     def toggle_mark(self, item, check):
@@ -802,16 +901,15 @@ class Window(Adw.ApplicationWindow):
             return
         if not active:
             self.marked = {key for key in self.marked if key[0] != id(self.catalog)}
-        for row in self.unit_store:
-            if active:
-                self.marked.add((id(self.catalog), row.unit.key))
-            row.emit("changed")
+        else:
+            self.marked.update((id(self.catalog), unit.key) for _, unit in self.unit_store.entries)
+        self.unit_store.refresh_marks()
         self.update_list_count()
 
         if FILTERS[self.filter.get_selected()][0] == "marked":
             self.filter_units()
 
-    def filter_units(self):
+    def filter_units(self, *, search_only=False):
         if not self.catalog:
             return
         previous = self.unit
@@ -821,9 +919,15 @@ class Window(Adw.ApplicationWindow):
                 if matches(u, kind, marked=kind == "marked" and (id(self.catalog), u.key) in self.marked,
                            quality_groups=self.quality_groups(self.catalog, u) if kind.startswith("quality-") else ())
                  and (not query or query in "\n".join([u.source, *u.targets, u.context, u.notes]).casefold())]
+        # A delayed GtkSearchEntry signal can arrive after a manual refresh.
+        # Avoid rebuilding unchanged rows and resetting undo/selection in that case.
+        if search_only and len(rows) == len(self.unit_store.entries) and all(
+                n == old_n and unit is old_unit
+                for (n, unit), (old_n, old_unit) in zip(rows, self.unit_store.entries)):
+            return
         units = [unit for _, unit in rows]
         self.loading = True
-        self.unit_store.splice(0, self.unit_store.get_n_items(), [UnitRow(unit, number) for number, unit in rows])
+        self.unit_store.replace(rows)
         index = next((i for i, u in enumerate(units) if u is previous or (previous and u.key == previous.key)), 0)
         if units:
             self.selection.set_selected(index)
@@ -836,6 +940,8 @@ class Window(Adw.ApplicationWindow):
             return
         selected = self.selection.get_selected_item()
         self.unit = selected.unit if selected else None
+        self.editor_title.set_label(f"Sträng {selected.number}" if selected else "Översättning")
+        self.unit_status.set_visible(bool(selected))
         self.loading = True
         self.variant = 0
         self.variants.set_model(Gtk.StringList.new(self.unit.variants if self.unit else ["Översättning"]))
@@ -883,6 +989,7 @@ class Window(Adw.ApplicationWindow):
     def update_editor_status(self):
         if self.unit:
             self.unit_status.set_label(self.unit.status)
+            status_style(self.unit_status, self.unit.status)
             self.length_label.set_label(f"{len(self.unit.targets[self.variant])} tecken")
         if self.catalog:
             # An edited current unit proves dirtiness without rescanning a large file on every keypress.
@@ -1004,7 +1111,7 @@ class Window(Adw.ApplicationWindow):
             grouped.setdefault((match.source, match.target), []).append(match)
         for group in list(grouped.values())[:3]:
             match = group[0]
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card", "ordverk-suggestion"])
             origin = match.origin if len(group) == 1 else f"{len(group)} minneskällor"
             provenance = label(f"{match.score:.0%} likhet · {origin}", "caption", wrap=True)
             provenance.set_tooltip_text("\n".join(m.origin + " · " + m.context for m in group))
@@ -1386,36 +1493,101 @@ class Window(Adw.ApplicationWindow):
         for refresh in list(self.statistics_views):
             refresh(progress_only)
 
-    def show_statistics(self, *, catalogs=None, title="Statistik"):
+    def show_statistics(self, *, catalogs=None, title="Statistik", guide=False):
         catalogs = list(self.catalogs if catalogs is None else catalogs)
-        window = Adw.Window(transient_for=self, title=title, default_width=850, default_height=600, destroy_with_parent=True)
+        if guide:
+            window = ImportGuide(self, catalogs, combined=True)
+            window.set_title(title)
+            window.set_default_size(850, 820)
+            window.set_destroy_with_parent(True)
+        else:
+            window = Adw.Window(transient_for=self, title=title, default_width=850,
+                                default_height=600, destroy_with_parent=True)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(Adw.HeaderBar())
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
-                      margin_start=24, margin_end=24, margin_top=18, margin_bottom=24)
-        heading = label(title, "title-1")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                      margin_start=24, margin_end=24, margin_top=12, margin_bottom=16)
+        def card():
+            frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["card"])
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                            margin_top=16, margin_bottom=16, margin_start=20, margin_end=20)
+            frame.append(inner)
+            box.append(frame)
+            return inner
+
+        heading = label(catalogs[0].name if len(catalogs) == 1 else "Översikt", "title-1")
         heading.set_selectable(False)
-        box.append(heading)
-        totals = label(wrap=True)
-        box.append(totals)
-        progress = Gtk.ProgressBar(show_text=True, visible=False)
-        box.append(progress)
+        heading.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        heading.set_tooltip_text(heading.get_label())
+        title_row = Gtk.Box(spacing=16)
+        title_row.append(heading)
+        heading.set_hexpand(True)
+        totals = label(css="dim-label", wrap=True)
+        totals.set_selectable(False)
+        title_row.append(totals)
+        box.append(title_row)
+        overview = card()
+        counters = Gtk.Box(homogeneous=True, spacing=8)
+        figures = {}
+        for key, caption in (("translated", "Översatta"), ("remaining", "Återstår"),
+                             ("reviewed", "Godkända"), ("needs_review", "Att granska")):
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            figures[key] = label("–", "title-1")
+            column.append(figures[key])
+            column.append(label(caption, "caption"))
+            counters.append(column)
+        overview.append(counters)
+        completion = Gtk.ProgressBar(show_text=True)
+        overview.append(completion)
+        details = label(css="dim-label", wrap=True)
+        overview.append(details)
+        quality = card()
+        controls = Gtk.Box(spacing=12)
+        phase = label("Kvalitetskontroll", "heading", wrap=True)
+        phase.set_hexpand(True)
+        controls.append(phase)
         stop = button("Avbryt kvalitetsgranskning", self.cancel_quality)
-        stop.set_visible(False)
-        box.append(stop)
+        controls.append(stop)
+        quality.append(controls)
+        progress = Gtk.ProgressBar(show_text=True, visible=False)
+        quality.append(progress)
+        for bar in (progress, completion):
+            bar.add_css_class("ordverk-meter")
+        live = label(css="dim-label", wrap=True)
+        quality.append(live)
+        results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        if guide:
+            tabs = Gtk.Stack(vhomogeneous=False)
+            tabs.add_titled(window.options, "options", "Arbetssätt")
+            tabs.add_titled(results, "results", "Granskningsresultat")
+            box.append(Gtk.StackSwitcher(stack=tabs, halign=Gtk.Align.CENTER))
+            box.append(tabs)
+        else:
+            quality.append(results)
         file_labels = []
         for catalog in catalogs:
-            heading = label(catalog.name, "heading")
-            box.append(heading)
+            if len(catalogs) > 1:
+                results.append(Gtk.Separator())
+                results.append(label(catalog.name, "heading", wrap=True))
             counts_label, quality_label = label(wrap=True), label(wrap=True)
-            box.append(counts_label)
-            box.append(quality_label)
+            counts_label.set_visible(len(catalogs) > 1)
+            results.append(counts_label)
+            results.append(quality_label)
             file_labels.append((catalog, counts_label, quality_label))
-        box.append(label("Kvalitetssiffrorna räknar strängar, inte antal anmärkningar. En sträng kan ingå i flera grupper. Stavfel och avvikande skiftläge behöver bedömas i sitt sammanhang. Strängar som inte har kontrollerats räknas inte som felfria.", "dim-label", wrap=True))
-        box.append(label("Granskad betyder manuellt godkänd. Statistiken omfattar osparade ändringar.", "dim-label", wrap=True))
-        close_button = button("Stäng", window.close)
-        box.append(close_button)
+        more = Gtk.Expander(label="Kontroller och beräkningsunderlag")
+        notes = label(css="dim-label", wrap=True)
+        notes.set_margin_top(10)
+        more.set_child(notes)
+        (results if guide else box).append(more)
         root.append(scroll(box, vexpand=True))
+        if guide:
+            root.append(Gtk.Separator())
+            actions = Gtk.Box(spacing=10, margin_top=10, margin_bottom=10, margin_start=24, margin_end=24)
+            guide_status = label(css="dim-label", wrap=True)
+            guide_status.set_hexpand(True)
+            actions.append(guide_status)
+            actions.append(window.start_button)
+            root.append(actions)
         window.set_content(root)
 
         def refresh(progress_only=False):
@@ -1423,34 +1595,53 @@ class Window(Adw.ApplicationWindow):
             visible = meter is not None and meter.visible()
             progress.set_visible(visible)
             stop.set_visible(visible)
+            live.set_visible(visible and bool(self.quality_live))
             if visible:
+                running = self.quality_running
+                position = f"Fil {catalogs.index(running) + 1} av {len(catalogs)} · " if len(catalogs) > 1 else ""
+                phase.set_label(position + running.name if position else "Kvalitetskontroll")
+                live.set_label(self.quality_live)
                 if meter.fraction is None:
-                    progress.set_text("Granskar filen…")
+                    progress.set_text(self.quality_phase)
                     progress.pulse()
                 else:
                     progress.set_fraction(meter.fraction)
-                    progress.set_text(f"{self.quality_running.name} · {meter.current} av {meter.total} · {meter.fraction:.0%}")
+                    progress.set_text(f"Språk och stavning · {meter.current} av {meter.total} varianter · {meter.fraction:.0%}")
+            else:
+                phase.set_label("Kvalitetskontroll")
             if progress_only:
                 return
-            total = statistics(catalogs)
+            if guide:
+                guide_status.set_label(self.quality_index(catalogs[0]).state if len(catalogs) == 1
+                                       else f"{sum(self.quality_index(c).state == 'Kvalitetsgranskning klar' for c in catalogs)} av {len(catalogs)} filer kontrollerade")
+            by_file = {catalog: statistics([catalog]) for catalog in catalogs}
+            total = sum_statistics(by_file.values())
             file_word = "fil" if total.files == 1 else "filer"
             engines = [name for name, enabled in (("Hunspell", self.settings.use_hunspell), ("Aspell", self.settings.use_aspell)) if enabled]
-            spelling = " och ".join(engines) if engines else "inbyggda regler; Hunspell och Aspell är avstängda"
-            totals.set_label(f"{total.files} {file_word} · {total.total} strängar · {total.source_words} ord i källtexterna\n"
-                             f"{total.translated} översatta · {total.reviewed} granskade · {total.needs_review} att granska · {total.remaining} återstår\n"
-                             f"Plural- och längdvarianter: {total.translated_variants} av {total.variants} ifyllda.\n"
-                             f"Tillämpade förslag denna session: {self.session_statistics['memory']} från språkresurser, {self.session_statistics['ai']} från AI.\n"
-                             f"Stavningskontroll: {spelling}.")
+            spelling = " och ".join(engines) if engines else "inbyggda regler"
+            totals.set_label(f"{total.files} {file_word} · {total.total} strängar · {total.source_words} ord i källtexterna")
+            for key, figure in figures.items():
+                figure.set_label(f"{getattr(total, key):,}".replace(",", " "))
+            completion.set_fraction(total.fraction)
+            completion.set_text(f"{total.fraction:.0%} översatt")
+            details.set_label(f"{total.translated_variants} av {total.variants} varianter ifyllda · Stavningskontroll med {spelling}")
+            notes.set_label(f"Tillämpade förslag under sessionen · {self.session_statistics['memory']} från språkresurser och "
+                            f"{self.session_statistics['ai']} från AI.\n"
+                            "Godkända strängar är manuellt granskade. Även osparade ändringar räknas. "
+                            "En sträng kan ingå i flera felgrupper. En okontrollerad sträng kan fortfarande innehålla fel.")
             for catalog, counts_label, quality_label in file_labels:
-                counts = statistics([catalog])
+                counts = total if len(catalogs) == 1 else by_file[catalog]
                 index = self.quality_index(catalog)
-                quality_counts = index.counts(catalog)
                 counts_label.set_label(f"{counts.total} strängar · {counts.translated} översatta · {counts.reviewed} granskade · {counts.remaining} återstår")
-                quality_label.set_label(index.summary(catalog) + "\n" + " · ".join(
+                if catalog is self.quality_running:
+                    quality_label.set_label(index.state)
+                    continue
+                quality_counts = index.counts(catalog)
+                quality_label.set_label(index.summary(catalog, quality_counts) + "\n" + " · ".join(
                     f"{quality_counts[key]} {caption}" for key, caption in (
                         ("placeholders", "med fel i platshållare"), ("markup", "med fel i taggar"),
                         ("punctuation", "med avvikande skiljetecken"), ("whitespace", "med blankstegs- eller radbrytningsfel"),
-                        ("numbers", "med avvikande tal eller datum"), ("terminology", "med terminologianmärkningar"))))
+                        ("numbers", "med avvikande tal eller datum"), ("terminology", "med terminologianmärkningar")) if quality_counts[key]))
                 if index.file_issues:
                     quality_label.set_label(quality_label.get_label() + f"\n{len(index.file_issues)} anmärkningar för hela filen eller granskningsverktygen:\n" +
                                             "\n".join(issue.message for issue in index.file_issues[:5]) +
@@ -1464,7 +1655,10 @@ class Window(Adw.ApplicationWindow):
         self.statistics_views.append(refresh)
         refresh()
         window.present()
-        close_button.grab_focus()
+        if guide:
+            window.purpose.grab_focus()
+        else:
+            more.grab_focus()
         return window
 
     def move(self, delta):

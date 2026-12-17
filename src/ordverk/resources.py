@@ -189,12 +189,18 @@ class ResourceStore:
         with self.connect() as db:
             rows = []
             for search_source in search_sources:
-                rows.extend(db.execute("SELECT * FROM memory WHERE source=? LIMIT 60", (search_source,)))
+                rows.extend(db.execute(
+                    "SELECT * FROM memory WHERE source=? ORDER BY (context=?) DESC, id LIMIT 60",
+                    (search_source, context),
+                ))
                 tokens = list(dict.fromkeys(re.findall(r"\w+", search_source.casefold())))[:12]
                 if tokens:
                     query = " OR ".join('"' + token + '"' for token in tokens)
                     rows.extend(db.execute("""SELECT memory.* FROM memory_fts JOIN memory ON memory.id=memory_fts.rowid
                         WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts) LIMIT 80""", (query,)))
+        # Keep the requested sense when otherwise identical hits share an origin.
+        if context:
+            rows.sort(key=lambda row: row["context"] != context)
         results, seen = [], set()
         for row in rows:
             identity = (row["source"], row["target"], row["origin"])

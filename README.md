@@ -77,7 +77,12 @@ Efter import öppnas en **Importstatistik**-popup med antal filer, strängar, or
 filer i en popup. En automatisk kvalitetsgranskning uppdaterar popupen med
 stavfel, fel skiftläge, platshållare, taggar, skiljetecken, blanksteg, tal och
 terminologianmärkningar. Pågående, avbruten och ofullständig granskning visas
-uttryckligen. Efter sju sekunder visas förlopp och möjlighet att avbryta.
+uttryckligen. Förloppet visas direkt. Vid filöppning pulserar mätaren medan Ordverk
+läser filen. Översättningsgraden visas separat från antalet kontrollerade
+varianter. Under granskningen visas preliminära antal strängar med fel och
+varningar. Med importguiden påslagen ligger arbetssätt och granskningsresultat
+på var sin flik i samma fönster. Använd knappen till höger om **Granska fil**
+för att dölja eller visa språkstödet.
 
 Menyn **Strängar** har motsvarande filter samt samlade urval för fel, varningar
 eller alla kvalitetsanmärkningar. Urvalen kan också användas vid föröversättning.
@@ -303,7 +308,7 @@ Huvudfönstret visar totalt antal strängar, översatta, granskade, återståend
 plural-/längdvarianter samt tillämpade minnes- och AI-förslag under sessionen.
 En sträng räknas som översatt när alla dess varianter är ifyllda.
 
-Förloppsmätare visas efter **7 sekunder** för bakgrundsjobb, resursuppdatering
+Förloppsmätare visas efter **7 sekunder** för övriga bakgrundsjobb, resursuppdatering
 och enskild språkgranskning. Kända arbetsmängder visar antal/procent; annars
 pulserar mätaren. Aktuell aktivitet visas från start. Avbryt stoppar fortsatt
 arbete; ett redan pågående nätverksanrop kan behöva slutföras eller nå sin

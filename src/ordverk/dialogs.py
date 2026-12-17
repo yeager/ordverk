@@ -199,17 +199,24 @@ class Preferences(Adw.PreferencesWindow):
 
 
 class ImportGuide(Adw.Window):
-    def __init__(self, parent, catalogs):
+    def __init__(self, parent, catalogs, *, combined=False):
         super().__init__(transient_for=parent, modal=True, title="Hur vill du arbeta?", default_width=550)
         self.parent, self.catalogs = parent, catalogs
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(Adw.HeaderBar())
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20,
                           margin_top=18, margin_bottom=24, margin_start=24, margin_end=24)
-        root.append(content)
-        title = Gtk.Label(label="Gör plats för bra svenska.", xalign=0, css_classes=["title-1"])
-        content.append(title)
-        content.append(Gtk.Label(label=f"{len(catalogs)} filer · {sum(len(c.units) for c in catalogs):,} strängar".replace(",", " "), xalign=0))
+        self.options = content
+        if not combined:
+            root.append(content)
+            content.append(Gtk.Label(label="Arbetssätt", xalign=0, css_classes=["title-1"]))
+            count = sum(len(c.units) for c in catalogs)
+            files = "fil" if len(catalogs) == 1 else "filer"
+            content.append(Gtk.Label(label=f"{len(catalogs)} {files} · {count:,} strängar".replace(",", " "), xalign=0))
+        else:
+            content.set_spacing(12)
+            for edge in ("start", "end", "top", "bottom"):
+                getattr(content, "set_margin_" + edge)(0)
         group = Adw.PreferencesGroup(title="Vad vill du göra med importen?")
         content.append(group)
         foreign = any(c.language and not c.language.lower().startswith("sv") for c in catalogs)
@@ -226,18 +233,26 @@ class ImportGuide(Adw.Window):
         self.ai = switch(group, "Använd AI när minnet inte räcker", "Skickar strängar till din konfigurerade API-tjänst. Kan medföra kostnader.", parent.settings.automatic_use_ai)
         self.purpose.connect("notify::selected", lambda *_: self.update_ai())
         self.automatic.connect("notify::active", lambda *_: self.update_ai())
+        self.combined = combined
+        self.automatic_notice = Gtk.Label(label="Automatiska förslag fyller bara tomma fält och markeras för granskning. Ingenting skrivs till originalfilerna förrän du sparar.",
+                                 wrap=True, xalign=0, css_classes=["dim-label"])
+        content.append(self.automatic_notice)
         self.update_ai()
-        content.append(Gtk.Label(label="Automatiska förslag fyller bara tomma fält och markeras för granskning. Ingenting skrivs till originalfilerna förrän du sparar.",
-                                 wrap=True, xalign=0, css_classes=["dim-label"]))
         self.remember = Gtk.CheckButton(label="Kom ihåg valen och hoppa över guiden nästa gång")
         content.append(self.remember)
         start = Gtk.Button(label="Börja arbeta", css_classes=["suggested-action", "pill"], halign=Gtk.Align.END)
         start.connect("clicked", lambda _: self.start())
-        content.append(start)
-        self.set_content(root)
+        self.start_button = start
+        if not combined:
+            content.append(start)
+            self.set_content(root)
 
     def update_ai(self):
-        self.ai.set_sensitive(self.automatic.get_active() and self.purpose.get_selected() == 0)
+        enabled = self.automatic.get_active() and self.purpose.get_selected() == 0
+        self.ai.set_sensitive(enabled)
+        if self.combined:
+            self.ai.get_ancestor(Adw.ActionRow).set_visible(enabled)
+            self.automatic_notice.set_visible(enabled)
 
     def start(self):
         purpose = "review" if self.purpose.get_selected() == 1 else "translate"

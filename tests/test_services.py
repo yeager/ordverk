@@ -369,3 +369,15 @@ def test_old_term_cache_is_migrated(tmp_path):
     store = ResourceStore(tmp_path)
     assert store.exact_translation("File")[0] == "Fil"
     assert store.terminology("File")[0].context == ""
+
+
+def test_tm_prefers_requested_context_before_limiting_and_deduplicating(store):
+    with store.connect() as db:
+        db.executemany("INSERT INTO memory(source,target,origin,context) VALUES (?,?,?,?)",
+                       [("Home", "Hem", "Projekt", f"vy-{n:03}") for n in range(120)]
+                       + [("Home", "Kör hem", "Projekt", "skrivare")])
+    hits = store.memory("Home", "vy-119")
+    assert hits[0].context == "vy-119"
+    assert sum(hit.target == "Hem" for hit in hits) == 1
+    assert store.memory("Home", "skrivare", limit=1)[0].target == "Kör hem"
+    assert store.exact_translation("Home") is None

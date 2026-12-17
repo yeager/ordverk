@@ -43,3 +43,11 @@ def test_progress_burst_keeps_the_latest_value_without_a_backlog():
         pending.put("Översätter", i + 1, 100000)
     assert pending.take() == ("Översätter", 100000, 100000)
     assert pending.take() is None
+
+
+def test_file_statistics_add_up_including_variants():
+    from ordverk.statistics import sum_statistics
+    catalogs = [Catalog('a.po', b'msgid "Save"\nmsgstr "Spara"\n'),
+                Catalog('b.json', b'[{"source":"Open file","target":""}]')]
+    assert sum_statistics(statistics([c]) for c in catalogs) == statistics(catalogs)
+    assert sum_statistics([]) == statistics([])

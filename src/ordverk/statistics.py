@@ -1,5 +1,5 @@
 """Counts are derived from the current work, including unsaved edits and every plural variant."""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 
 @dataclass
@@ -37,3 +37,12 @@ def statistics(catalogs):
             result.translated_variants += sum(bool(value) for value in unit.targets)
             result.source_words += len(unit.source.split()) if not unit.source_is_key else 0
     return result
+
+
+def sum_statistics(parts):
+    """Combine file summaries without scanning the units a second time."""
+    total = Statistics()
+    for part in parts:
+        for field in fields(total):
+            setattr(total, field.name, getattr(total, field.name) + getattr(part, field.name))
+    return total

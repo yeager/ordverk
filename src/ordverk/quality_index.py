@@ -81,8 +81,9 @@ class ReviewIndex:
                 counts.update(self.groups(unit))
         return counts
 
-    def summary(self, catalog):
-        counts = self.counts(catalog)
+    def summary(self, catalog, counts=None):
+        if counts is None:
+            counts = self.counts(catalog)
         text = (f"{catalog.name} · {counts['total']} strängar · {counts['checked']} kvalitetskontrollerade"
                 f" · {counts['spelling']} med stavfel · {counts['case']} med fel skiftläge"
                 f" · {counts['errors']} med fel · {counts['warnings']} med varningar")

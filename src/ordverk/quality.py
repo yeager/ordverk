@@ -128,9 +128,10 @@ class Quality:
                 issues.append(Issue("info", name, "unavailable", f"{name} svarade inte.", variant))
         return issues
 
-    def catalog(self, catalog, *, cancel=None, progress=lambda message, current=None, total=None: None):
+    def catalog(self, catalog, *, cancel=None, progress=lambda message, current=None, total=None: None, preview=None):
         from l10n_lint import L10nLinter
         check_cancel(cancel)
+        progress("Kontrollerar filens struktur…")
         data = catalog.render()
         # l10n-lint expects decoded input even for legacy PO/XML encodings.
         if catalog.ext in {".po", ".pot"}:
@@ -146,6 +147,8 @@ class Quality:
         issues, local_diagnostics = [], set()
         variants = [(u, v) for u in catalog.units for v in range(len(u.targets))]
         unavailable = set()
+        errors, warnings = set(), set()
+        progress("Kontrollerar språk och stavning…", 0, len(variants))
         # Load both dictionaries once per batch, while keeping diagnostics tied to a string.
         for start in range(0, len(variants), 50):
             check_cancel(cancel)
@@ -154,7 +157,6 @@ class Quality:
             spelling = self.spelling("\n".join(texts), 0) if any(texts) else []
             for offset, ((unit, variant), clean) in enumerate(zip(batch, texts)):
                 check_cancel(cancel)
-                progress(f"Granskar {catalog.name}: {start + offset + 1}/{len(variants)}", start + offset, len(variants))
                 local = self.check(unit, variant, spell=False)
                 local_diagnostics.update((i.rule, i.message) for i in local if i.tool == "l10n-lint")
                 for issue in spelling:
@@ -167,6 +169,15 @@ class Quality:
                         unavailable.add((issue.tool, issue.rule))
                 issues.extend(replace(i, variant=variant, key=unit.key,
                                       message=f"{unit.source_for(variant)[:80]} · {unit.variants[variant]}: {i.message}") for i in local)
+                completed = start + offset + 1
+                if preview:
+                    for issue in local:
+                        if issue.severity == "error":
+                            errors.add(unit.key)
+                        elif issue.severity == "warning":
+                            warnings.add(unit.key)
+                    preview(f"Hittills · Fel i {len(errors)} · Varningar i {len(warnings)}")
+                progress("Kontrollerar språk och stavning…", completed, len(variants))
         # Per-string diagnostics carry exact keys even for duplicate texts and JSON.
         # Keep additional file-level rules (e.g. plural headers) in the report.
         issues.extend(issue for rule, message, issue in file_issues

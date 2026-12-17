@@ -80,7 +80,10 @@ example = Path(__file__).resolve().parents[1] / "examples/sv.po"
 path = Path(temporary.name) / "sv.po"
 path.write_bytes(example.read_bytes())
 window.import_paths([str(path)])
+assert window.stack.get_visible_child_name() == "opening"
+assert window.job_meter.visible()
 pump_until(lambda: not window.busy)
+assert window.stack.get_visible_child_name() == "workspace"
 assert window.unit.source == "Save"
 window.settings.translator_name = "Daniel Nylander"
 window.settings.translator_email = "daniel@example.org"
@@ -348,10 +351,14 @@ popup = next(w for w in Gtk.Window.get_toplevels() if w.get_title() == "Importst
 assert len(quality_window.statistics_views) == 1
 assert any("2 filer · 4 strängar" in text for text in widget_labels(popup))
 assert any("Kvalitetsgranskning pågår" in text for text in widget_labels(popup))
-quality_window.quality_meter.started -= 8
+assert quality_window.quality_bar.get_visible()
+quality_window.quality_progress.put("Kontrollerar språk och stavning…", 1, 3)
+quality_window.quality_preview.put("Hittills · Fel i 1 · Varningar i 0")
 quality_window.tick_progress()
 assert quality_window.quality_bar.get_visible()
 assert "Avbryt kvalitetsgranskning" in widget_labels(popup)
+assert quality_window.quality_bar.get_fraction() == 1 / 3
+assert "Hittills · Fel i 1 · Varningar i 0" in widget_labels(popup)
 review_gate.set()
 pump_until(lambda: quality_window.quality_running is None)
 assert any("3 kvalitetskontrollerade" in text and "1 med stavfel" in text and "2 med fel skiftläge" in text for text in widget_labels(popup))
@@ -378,6 +385,19 @@ quality_window.cancel_quality()
 pump_until(lambda: quality_window.quality_running is None)
 assert "avbröts" in quality_window.quality_index(cancel_catalog).state
 quality_window.shutdown()
+combined = Window(app, settings=Settings(show_import_guide=True, auto_review_imports=False,
+                                       auto_update_resources=False), startup=False)
+combined.present()
+combined.finish_import(ImportResult(catalogs=[quality_catalog]))
+dialogs = [w for w in Gtk.Window.get_toplevels() if w.get_transient_for() is combined]
+assert len(dialogs) == 1 and isinstance(dialogs[0], ImportGuide)
+assert "Granskningsresultat" in widget_labels(dialogs[0])
+dialogs[0].automatic.set_active(True)
+assert dialogs[0].ai.get_sensitive()
+dialogs[0].automatic.set_active(False)
+dialogs[0].start()
+assert not combined.statistics_views
+combined.shutdown()
 assert not errors, errors
 sys.excepthook = previous_hook
 app.quit()
