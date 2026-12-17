@@ -6,7 +6,26 @@ XLIFF 1.2/2.x och JSON med svenska språkresurser och valfri AI- eller översät
 
 ![Ordverk](docs/ordverk-screenshot.png)
 
-## Kom igång
+## [Utgåva 0.7](https://github.com/yeager/ordverk/releases/tag/v0.7) · 17 december 2026
+
+- Öppna en fil direkt med `ordverk sv.po`. Förloppsindikatorn visar när filen
+  läses in. Följ sedan [granskningen](#importstatistik-och-kvalitetsfilter)
+  och se hur mycket som återstår att översätta.
+- Importguiden och statistiken delar fönster. Knappen bredvid **Granska fil**
+  visar eller döljer språkstödet i redigeraren.
+- Minnesuppslag prioriterar rätt sammanhang och hanterar pluralformer som
+  ligger i separata TMX-poster. Prova [svenska översättningsminnen](https://github.com/yeager/swedish-tm)
+  och [projektordlistor](https://github.com/yeager/swedish-foss-terminology/tree/main/reviewed/glossaries).
+
+## Kom igång med färdiga paket
+
+Med [Debianförrådet](https://github.com/yeager/debian-repo) aktiverat kör du
+`sudo apt install ordverk`. På Fedora 44 använder du
+[RPM-förrådet](https://github.com/yeager/rpm-repo) och `sudo dnf install ordverk`.
+Ordverk 0.7 kräver svlang 0.3.6 eller senare. Installera även `hunspell-sv`
+för svensk stavningskontroll.
+
+## Kör från källkod
 
 Krav: Python 3.11+, GTK 4.10+, libadwaita 1.4+, PyGObject, Git, GNU Gettext samt valfritt
 Hunspell och Aspell. Både Debian/Ubuntu och Fedora kan köra appen.
@@ -74,9 +93,9 @@ Standardgränsen är 100 strängar per körning och kan ändras i avancerade ins
 
 ## Importstatistik och kvalitetsfilter
 
-Efter import öppnas en **Importstatistik**-popup med antal filer, strängar, ord,
-översatta/granskade strängar och återstående arbete. Vid mappimport samlas alla
-filer i en popup. En automatisk kvalitetsgranskning uppdaterar popupen med
+Efter import visar **Importstatistik** antalet filer, strängar och ord samt hur
+mycket som är översatt och granskat. Vid mappimport visas alla filer tillsammans.
+Den automatiska kvalitetsgranskningen uppdaterar fönstret med
 stavfel, fel skiftläge, platshållare, taggar, skiljetecken, blanksteg, tal och
 terminologianmärkningar. Pågående, avbruten och ofullständig granskning visas
 uttryckligen. Förloppet visas direkt. Vid filöppning pulserar mätaren medan Ordverk
@@ -91,7 +110,7 @@ eller alla kvalitetsanmärkningar. Urvalen kan också användas vid föröversä
 De bygger på hittills kontrollerade strängar och uppdateras efter rättningar.
 Varje sträng räknas en gång per kategori, även om båda stavningsmotorerna eller
 flera pluralformer ger samma typ av anmärkning. Filövergripande anmärkningar
-visas separat i popupen och i rapporten från **Granska fil**.
+visas separat i fönstret och i rapporten från **Granska fil**.
 
 Skiftläge jämförs i båda riktningarna mellan källtextens och översättningens
 första synliga bokstav; inledande taggar och platshållare hoppas över. Detta är
@@ -99,7 +118,7 @@ ett granskningsråd, eftersom språkens regler och sammanhang kan motivera en
 skillnad. JSON utan kopplad källtext jämförs inte med nyckelns skiftläge.
 
 Automatisk filgranskning är aktiverad som standard och kan stängas av under
-**Inställningar → Enkelt → Granska filer efter import**. Popupen visas även då;
+**Inställningar → Enkelt → Granska filer efter import**. Statistikfönstret visas även då.
 **Granska fil** fyller i kvalitetsresultaten manuellt. Statistik kan alltid
 öppnas igen med **Statistik**.
 
@@ -389,14 +408,12 @@ Koden är modulär: `catalog.py` hanterar format och säkra skrivningar,
 GTK-gränssnittet. Se [tredjepartsnotiser](THIRD_PARTY.md) och
 [ikonens genereringsprompt](data/icon-prompt.txt).
 
-## Native paket och CI
+## Systempaket och byggkontroller
 
-Aktuell release är **0.7**; första releasen var **0.2**. Se [ändringsloggen](docs/ANDRINGAR.md). GitHub Actions kör Linux-tester, GTK-test, Gitleaks,
-Debian-bygge med debhelper/pybuild och Fedora-bygge med RPM:s pyproject-makron.
-Paketen följer systemens standardplatser och deklarerar beroenden. `l10n-lint`
-och `svlang` levereras som separata `python3-*`-paket från verifierade källrevisioner.
-Installera alla tre DEB-paketen tillsammans med `apt install ./*.deb`, eller
-RPM-paketen med `dnf install ./*.rpm`. Källpaket och byggrecept följer med.
+Se [ändringsloggen](docs/ANDRINGAR.md) för versionshistorik.
+GitHub Actions kör Linux- och GTK-tester, Gitleaks och paketbyggen för
+Debian och Fedora. Vid [installation från paketförråden](#kom-igång-med-färdiga-paket)
+hämtar pakethanteraren beroenden som l10n-lint, svlang och Fluent-tolken.
 
 För byggmiljöernas paketlistor och kontroller, se `.github/workflows/ci.yml`.
 `scripts/native_sources.py` verifierar upstreamarkivens SHA-256 före byggning.
