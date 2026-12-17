@@ -5,6 +5,7 @@ import html
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -14,6 +15,24 @@ from .catalog import Unit
 from .settings import Settings
 from .swedish import diagnostic
 from .importers import check_cancel
+
+
+_LINT_DIR = Path("/usr/share/l10n-lint")
+
+
+def _linter_class():
+    """Prefer the installed module, then try the standalone Linux package."""
+    try:
+        from l10n_lint import L10nLinter
+    except ModuleNotFoundError as exc:
+        if exc.name != "l10n_lint" or not (_LINT_DIR / "l10n_lint.py").is_file():
+            raise
+        # The CLI adds this directory itself. Its sibling l10n_project is
+        # imported lazily during checks, so keep the path available.
+        if str(_LINT_DIR) not in sys.path:
+            sys.path.append(str(_LINT_DIR))
+        from l10n_lint import L10nLinter
+    return L10nLinter
 
 
 def spelling_text(target, replacement=" "):
@@ -41,7 +60,7 @@ class Quality:
         self.settings, self.store = settings, store
 
     def check(self, unit: Unit, variant=0, *, spell=True, lint=True):
-        from l10n_lint import L10nLinter
+        L10nLinter = _linter_class()
         from svlang.checkers.skrivregler import SkrivreglerChecker
         from svlang.checkers.svengelska import SvengelskaChecker
 
@@ -129,7 +148,7 @@ class Quality:
         return issues
 
     def catalog(self, catalog, *, cancel=None, progress=lambda message, current=None, total=None: None, preview=None):
-        from l10n_lint import L10nLinter
+        L10nLinter = _linter_class()
         check_cancel(cancel)
         progress("Kontrollerar filens struktur…")
         data = catalog.render()
